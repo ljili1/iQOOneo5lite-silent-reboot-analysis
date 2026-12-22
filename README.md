@@ -42,18 +42,9 @@
 Cause: null pointer dereference
 ```
 
-同一秒内还有桌面、厂商行为引擎进程、开机动画进程分别在 `ConcurrentCopying::AddLiveBytesAndScanRef`、`SpaceBitmap::VisitMarkedRange` 等 ART GC 函数里崩溃——**多进程同时崩在同一段堆管理代码**，属于典型的堆内存被破坏，而不是某个 App 的 bug。
+同一秒内还有桌面进程、开机动画进程等分别在 `ConcurrentCopying::AddLiveBytesAndScanRef`、`SpaceBitmap::VisitMarkedRange` 等 ART GC 函数里崩溃——**多进程同时崩在同一段堆管理代码**，属于典型的堆内存被破坏，而不是某个 App 的 bug。
 
 同类崩溃在历史上重复出现（同一段 ART GC 栈），说明它不是一次偶发：修复方向应放在运行时/注入层，而不是逐个 App 排查。
-
-## 厂商侧的两个“地基”应用
-
-| 包名 | 角色 | 能否禁用 |
-|---|---|---|
-| `com.vivo.sps` | 进程/内存调度中枢：后台管控、应用秒开预加载、夜间维护与定时重启 | 不建议整包禁用 |
-| `com.vivo.abe` | 应用行为引擎：统一配置 Provider、使用统计、静默重启通道 | 不建议，且通常禁不掉 |
-
-详见 [docs/vivo-components.md](docs/vivo-components.md)。
 
 ## 关闭夜间静默重启的四档方案
 
@@ -71,11 +62,23 @@ if (reason != null && reason.toLowerCase().contains("silent")) {
 }
 ```
 
-构建与安装见 [module/README.md](module/README.md)。
+### 下载 APK
+
+到 [Releases](../../releases) 页面下载最新构建的 `NoSilentReboot-*.apk`（由 GitHub Actions 用仓库内源码自动编译并签名）。
+
+### 构建
+
+本地或 CI 都可以用同一套脚本，不依赖 Gradle：
+
+```bash
+bash scripts/build.sh        # 需要 ANDROID_HOME（build-tools + platforms/android-34）
+```
+
+详见 [module/README.md](module/README.md)。
 
 ### 为什么 hook 点选在 system_server
 
-`PowerManagerService$BinderManager` 这类类只存在于 system_server 的地址空间，`com.vivo.sps` 只是通过 Binder 发起请求的客户端：
+`PowerManagerService$BinderService` 这类类只存在于 system_server 的地址空间，`com.vivo.sps` 只是通过 Binder 发起请求的客户端：
 
 ```
 com.vivo.sps:rms  →  PowerManager.reboot("silent")   [客户端]
@@ -90,3 +93,4 @@ system_server     →  PowerManagerService$BinderService.reboot("silent")   [执
 
 - 文中所有时间、进程号来自一次具体设备抓取，仅作示例，不代表所有机型的固定行为。
 - 结论基于日志证据，未做硬件级验证；若同类崩溃持续复现，建议连同 tombstone 一起提交厂商售后。
+- 仓库内代码仅用于自己设备上的调试与学习，请自行评估 root / LSPosed 环境的风险。
