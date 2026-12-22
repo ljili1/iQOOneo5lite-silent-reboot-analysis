@@ -1,0 +1,92 @@
+# Android 静默重启排查笔记（vivo / OriginOS）
+
+一次真实设备的“半夜自己重启”排查全过程：从 bugreport 里定位“谁、在什么时候、以什么理由”发起的重启，顺带把一个用户态框架崩溃事件理清，最后给出四种关闭/规避方案，并附一个只拦截 `reason=silent` 的 LSPosed 模块源码。
+
+> 内容已去隐私：设备型号、序列号、账号、已安装应用清单、位置信息等均未包含，原始 bugreport 不随仓库发布。
+
+## 结论速览
+
+同一台设备（vivo / OriginOS，Android 14，已 root + LSPosed）在 24 小时内出现两次“看起来一样”的重启，实际性质完全不同：
+
+| 时间 | 类型 | 发起者 / 原因 | 是否异常 |
+|---|---|---|---|
+| 03:26:57 | 整机重启 | `com.vivo.sps:rms` → `PowerManagerService.reboot("silent")`，厂商周期性维护重启 | 正常行为 |
+| 20:47:22 | **框架崩溃重启**（内核未重启） | `system_server` 在 ART 并发复制式 GC 中 SIGSEGV，连带多个进程同秒崩溃 | 异常，需关注 |
+
+两个关键判断依据：
+
+- 凌晨那次是**周期性**的，历史记录里 11/19、12/02、12/15、12/22 全部是同一个调用者、同一个 `reason=silent`。
+- 晚上那次**不是真重启**：内核 uptime 未清零（连续 17h40m）、`sys.boot.reason` 仍是凌晨的 `reboot,silent`、vold/keystore2 等开机服务进程号未变，只是 system_server 崩溃后被反复拉起，屏幕走了开机动画。
+
+## 排查方法（可复用）
+
+拿到一份 bugreport 压缩包后，按下面顺序看，基本能还原所有重启：
+
+| 目标 | 位置 | 说明 |
+|---|---|---|
+| 每次关机的原因 | `FS/data/system/shutdown-checkpoints/` | 记录每次 framework 关机的调用栈与 reason |
+| 本次开机的原因 | `SYSTEM PROPERTIES` 里的 `sys.boot.reason` / `ro.boot.bootreason` | 干净重启会写 `reboot,<reason>` |
+| 是否有过重启 | `dumpsys dropbox` 里的 `SYSTEM_BOOT` / `SYSTEM_RESTART` | 每次启动/框架重启都会留一条 |
+| 崩溃现场 | `FS/data/tombstones/` | 每个 native 崩溃一个文件，含完整栈与 `Cause:` |
+| 是否真重启 | 头部 `uptime`、`FS/proc/uptime`、dmesg 起始时间 | 三者对不上就说明只是框架重启 |
+| 崩溃当时在干嘛 | `SYSTEM LOG` / `EVENT LOG` | 注意合并多个缓冲区后的时间顺序 |
+
+## 20:47 那次崩在哪
+
+`system_server` 的 tombstone 栈顶（截取）：
+
+```
+#00 art::mirror::String::ToModifiedUtf8()
+#02 art::mirror::Class::PrettyClass()
+#03 art::gc::ReferenceProcessor::DelayReferenceReferent(...)
+Cause: null pointer dereference
+```
+
+同一秒内还有桌面、厂商行为引擎进程、开机动画进程分别在 `ConcurrentCopying::AddLiveBytesAndScanRef`、`SpaceBitmap::VisitMarkedRange` 等 ART GC 函数里崩溃——**多进程同时崩在同一段堆管理代码**，属于典型的堆内存被破坏，而不是某个 App 的 bug。
+
+同类崩溃在历史上重复出现（同一段 ART GC 栈），说明它不是一次偶发：修复方向应放在运行时/注入层，而不是逐个 App 排查。
+
+## 厂商侧的两个“地基”应用
+
+| 包名 | 角色 | 能否禁用 |
+|---|---|---|
+| `com.vivo.sps` | 进程/内存调度中枢：后台管控、应用秒开预加载、夜间维护与定时重启 | 不建议整包禁用 |
+| `com.vivo.abe` | 应用行为引擎：统一配置 Provider、使用统计、静默重启通道 | 不建议，且通常禁不掉 |
+
+详见 [docs/vivo-components.md](docs/vivo-components.md)。
+
+## 关闭夜间静默重启的四档方案
+
+从轻到重：界面开关 → 拦闹钟 → 停用具体组件 → 框架层拦截。完整命令、风险与验证方式见 [docs/disable-silent-reboot.md](docs/disable-silent-reboot.md)。
+
+最推荐的是第四种：只丢弃 `reason` 含 `silent` 的重启请求，夜间维护照跑，其他重启不受影响。
+
+## LSPosed 模块
+
+`module/` 下是一个最小可用的模块源码，作用域 `android`（system_server）：
+
+```java
+if (reason != null && reason.toLowerCase().contains("silent")) {
+    param.setResult(null);   // 吞掉这次重启
+}
+```
+
+构建与安装见 [module/README.md](module/README.md)。
+
+### 为什么 hook 点选在 system_server
+
+`PowerManagerService$BinderManager` 这类类只存在于 system_server 的地址空间，`com.vivo.sps` 只是通过 Binder 发起请求的客户端：
+
+```
+com.vivo.sps:rms  →  PowerManager.reboot("silent")   [客户端]
+        │ Binder IPC
+        ▼
+system_server     →  PowerManagerService$BinderService.reboot("silent")   [执行者]
+```
+
+在 framework 侧拦截有三个好处：不吃包名、不吃调用方式、不用改动任何厂商组件；换进程、换包名、换调用路径都仍然有效。
+
+## 说明
+
+- 文中所有时间、进程号来自一次具体设备抓取，仅作示例，不代表所有机型的固定行为。
+- 结论基于日志证据，未做硬件级验证；若同类崩溃持续复现，建议连同 tombstone 一起提交厂商售后。
