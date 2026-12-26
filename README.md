@@ -52,26 +52,26 @@ Cause: null pointer dereference
 
 ## LSPosed 模块（带配置页）
 
-`module/` 下是模块源码，作用域 `android`（system_server）。v2.0 把能做成开关的都搬进了配置页，改完即生效。
+`module/` 下是模块源码，作用域 `android`（system_server）。v2.1 把能做成配置项的都搬进了配置页，改完即生效。
 
-### 拦截后做什么
+### 两条规则
 
-| 模式 | 行为 |
-|---|---|
-| 转为软重启（默认） | 吞掉整机重启，改为 `system_server` 自行退场再被拉起，内核不重启、uptime 不清零 |
-| 直接丢弃 | 吞掉请求，什么都不做 |
-| 放行 | 只写日志，便于观察正常行为 |
+| 规则 | 默认动作 | 说明 |
+|---|---|---|
+| 静默重启（`reason` 含 `silent`） | **拦截，不重启** | 厂商夜间维护的最后一步重启直接吞掉 |
+| 其他所有重启请求 | **转为软重启** | 不重启整机，只让 `system_server` 退场再被拉起（约 20~40 秒），内核和 uptime 都保留 |
 
-### 适用哪些重启
+两条都可单独改成放行或丢弃。
 
-- **仅静默重启**（默认）：只处理 `reason` 含 `silent` 的请求，厂商夜间维护之外的一切照旧
-- **全部重启请求**：设置里的重启、应用调用 `PowerManager.reboot()` 也会被处理；但 root `reboot`、`adb reboot`、`setprop sys.powerctl`、内核 panic 仍然拦不到（它们不走 PowerManagerService）
+### 拦不到的情况
+
+root `reboot`、`adb reboot`、`setprop sys.powerctl`、内核 panic 不走 `PowerManagerService`，模块管不着；这些只能靠白名单以外的手段（例如直接从 init 层砍）解决。
 
 ### 安全阀
 
-- **白名单**：`reason` 命中 `ota,slot,recovery,bootloader,fastboot,update` 任一关键词就原样重启，保证 OTA 能真正切 slot
-- **熔断**：窗口内软重启次数到达上限就放行一次真重启，避免框架起不来变成死循环
-- **真重启配额**：距上次真重启（内核启动）超过 N 天时放行一次，清一下内核态（zram、驱动、内核内存）
+- **白名单**：`reason` 命中 `ota,slot,recovery,bootloader,fastboot,update` 任一关键词就原样重启，保证 OTA 能真正切 slot；配置页有“恢复默认关键词”。
+- **熔断**：10 分钟内**连续**软重启满 3 次，下一次放行真机重启，避免框架起不来变死循环。真重启过或超过 10 分钟没软重启，计数自动归零。
+- 不再有“定时真重启配额”：它和熔断的连续性判断互相干扰，已移除。
 
 ### 为什么软重启能不用 root
 
@@ -79,7 +79,9 @@ Cause: null pointer dereference
 
 ### 下载 APK
 
-到 [Releases](../../releases) 页面下载 `NoSilentReboot-v2.0.apk`（由 GitHub Actions 用仓库内源码自动编译并签名）。
+到 [Releases](../../releases) 页面下载 `NoSilentReboot-v2.1.apk`（由 GitHub Actions 用仓库内源码自动编译并签名）。
+
+> 注意：Actions 构建用的是每次临时生成的密钥，所以不同版本、以及和本地自编译的包之间不能互相覆盖安装；切换时先卸载旧版。
 
 ### 构建
 
