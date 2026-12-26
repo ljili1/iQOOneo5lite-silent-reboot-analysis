@@ -26,7 +26,6 @@ jobs:
       - name: Prepare Android SDK
         run: |
           SDK="$ANDROID_HOME"
-          echo "SDK=$SDK"
           yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
           "$SDK/cmdline-tools/latest/bin/sdkmanager" "build-tools;34.0.0" "platforms;android-34" > /dev/null
 
@@ -42,15 +41,14 @@ jobs:
       - name: Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.0.0
-          name: NoSilentReboot v2.0
+          tag_name: v2.1.0
+          name: NoSilentReboot v2.1
           body: |
-            带配置页的版本：拦截后可以「转为软重启 / 直接丢弃 / 放行」，适用范围可选「仅静默重启」或「全部重启」。
+            两条独立规则：
+            - 静默重启（reason 含 silent）→ 默认拦截，什么都不重启
+            - 其他重启请求 → 默认转为软重启（只重启系统框架，不动内核）
 
-            安装后从桌面或 LSPosed 里打开「静默重启拦截」即可配置，保存后立即生效。
-            作用域仍需勾选「系统框架 (android)」。
+            安全阀：OTA / recovery / bootloader 等关键词永远放行；10 分钟内连续软重启满 3 次后，下一次放行真机重启。
 
-            - OTA / recovery / bootloader 等关键词永远放行，不影响系统更新
-            - 熔断：窗口内软重启次数超限就放行一次真重启，避免框架起不来
-            - 真重启配额：距上次真重启超过 N 天时放行一次，清一下内核态
+            安装后从桌面或 LSPosed 打开「静默重启拦截」配置，保存即生效。作用域需勾选「系统框架 (android)」。
           files: dist/*.apk

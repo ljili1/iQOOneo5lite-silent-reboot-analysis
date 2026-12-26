@@ -17,22 +17,14 @@ import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam;
 
 /**
- * 只在 system_server 里生效。
- * 挂在 PowerManagerService$BinderService.reboot(...) 上，按配置页的设置处理：
- *
- *   放行       —— 原样重启
- *   丢弃       —— 吞掉请求，什么都不做
- *   转为软重启 —— 吞掉整机重启，改为让 system_server 自己退场，
- *               由 zygote/init 拉起框架（内核不重启，uptime 不清零）
- *
- * 白名单（默认 ota/slot/recovery/bootloader/fastboot/update）永远放行，
- * 保证 OTA 能真正切 slot。
+ * 挂在 PowerManagerService$BinderService.reboot(...) 上：
+ *   静默重启（reason 含 silent）-> 默认直接拦截，不重启
+ *   其他重启请求                -> 默认转为软重启
  */
 public class Hook implements IXposedHookLoadPackage {
 
     private static final String TAG = "NoSilentReboot";
     private static final String TARGET = "com.android.server.power.PowerManagerService$BinderService";
-    /** 软重启计数，写在 /data/system（system_server 有写权限，不用 root） */
     private static final String STATE_FILE = "/data/system/nosrb-state";
 
     @Override
@@ -51,8 +43,7 @@ public class Hook implements IXposedHookLoadPackage {
                 }
             });
             Config c = Config.load();
-            log("已挂载 " + TARGET + ".reboot  范围=" + (c.silentOnly ? "仅silent" : "全部")
-                    + " 动作=" + c.action);
+            log("已挂载 " + TARGET + ".reboot  silent=" + c.silentAction + " 其他=" + c.otherAction);
         } catch (Throwable t) {
             log("挂载失败 " + t);
         }
@@ -68,26 +59,26 @@ public class Hook implements IXposedHookLoadPackage {
         String reason = findReason(param.args);
         String low = reason == null ? "" : reason.toLowerCase(Locale.ROOT);
 
-        // 范围：默认只管静默重启，其余不打扰
-        if (c.silentOnly && !low.contains("silent")) return;
+        boolean silent = low.contains("silent");
+        String action = silent ? c.silentAction : c.otherAction;
 
         if (hits(low, c.allowKeywords)) {
             log("放行(白名单) reason=\"" + reason + "\"");
             return;
         }
 
-        if ("pass".equals(c.action)) {
+        if ("pass".equals(action)) {
             if (c.verbose) log("放行(配置为不拦截) reason=\"" + reason + "\"");
             return;
         }
 
-        if ("drop".equals(c.action)) {
+        if ("drop".equals(action)) {
             param.setResult(null);
-            log("已丢弃 reason=\"" + reason + "\" " + caller());
+            log((silent ? "已拦截静默重启，不重启 reason=\"" : "已丢弃 reason=\"")
+                    + reason + "\" " + caller());
             return;
         }
 
-        // action = soft
         String veto = breakerVeto(c);
         if (veto != null) {
             log("熔断，放行真重启 reason=\"" + reason + "\"（" + veto + "）");
@@ -95,24 +86,17 @@ public class Hook implements IXposedHookLoadPackage {
         }
 
         param.setResult(null);
-        log("已拦截并转为软重启 reason=\"" + reason + "\" " + caller());
+        log("已拦截并转为软重启" + (silent ? "（静默）" : "") + " reason=\"" + reason + "\" " + caller());
         softRebootLater(c);
     }
 
-    /** 熔断：命中就返回原因（放行真重启），否则 null */
+    /** 熔断：10 分钟内连续软重启达到上限就放行真重启，避免框架起不来陷死循环 */
     private static String breakerVeto(Config c) {
         long now = SystemClock.elapsedRealtime();
-
-        // 真重启配额：距上次真重启（=内核启动）超过 N 天，放行一次
-        if (c.quotaEnabled && now > c.quotaDays * 86400000L) {
-            return "距上次真重启已超过 " + c.quotaDays + " 天";
-        }
-
         if (c.breakerEnabled) {
-            long[] st = readState(now);
-            if (now - st[1] > c.windowMin * 60000L) st[0] = 0; // 窗口外，清零
+            long[] st = readState(now, c.windowMin * 60000L);
             if (st[0] >= c.maxInWindow) {
-                return "最近 " + c.windowMin + " 分钟内已软重启 " + st[0] + " 次，上限 " + c.maxInWindow;
+                return c.windowMin + " 分钟内已连续软重启 " + st[0] + " 次（上限 " + c.maxInWindow + "）";
             }
         }
         return null;
@@ -128,9 +112,8 @@ public class Hook implements IXposedHookLoadPackage {
             public void run() {
                 try {
                     long now = SystemClock.elapsedRealtime();
-                    long[] st = readState(now);
-                    if (now - st[1] > c.windowMin * 60000L) st[0] = 0;
-                    writeState(st[0] + 1, st[1]);
+                    long[] st = readState(now, c.windowMin * 60000L);
+                    writeState(st[0] + 1, now);
                     Thread.sleep(1200);
                 } catch (Throwable ignored) {
                 }
@@ -145,8 +128,11 @@ public class Hook implements IXposedHookLoadPackage {
         t.start();
     }
 
-    /** 返回 {次数, 窗口起点(以 uptime 计)}；uptime 变小说明中间真重启过，计数归零 */
-    private static long[] readState(long now) {
+    /**
+     * 返回 {连续次数, 上次软重启时刻(以 uptime 计)}。
+     * uptime 变小 = 中间真重启过；距上次软重启超过窗口 = 连续性已断。两种情况计数归零。
+     */
+    private static long[] readState(long now, long windowMs) {
         long cnt = 0, since = now;
         BufferedReader r = null;
         try {
@@ -169,18 +155,18 @@ public class Hook implements IXposedHookLoadPackage {
             } catch (Throwable ignored) {
             }
         }
-        if (now < since) { // 期间发生过真重启
+        if (now < since || now - since > windowMs) { // 真重启过，或连续性已断
             cnt = 0;
             since = now;
         }
         return new long[]{cnt, since};
     }
 
-    private static void writeState(long cnt, long since) {
+    private static void writeState(long cnt, long lastTs) {
         FileOutputStream out = null;
         try {
             out = new FileOutputStream(STATE_FILE, false);
-            out.write((cnt + " " + since + "\n").getBytes("UTF-8"));
+            out.write((cnt + " " + lastTs + "\n").getBytes("UTF-8"));
             out.flush();
         } catch (Throwable ignored) {
         } finally {
