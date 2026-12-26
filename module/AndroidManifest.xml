@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.doubao.nosilentreboot"
-    android:versionCode="1"
-    android:versionName="1.0">
+    android:versionCode="2"
+    android:versionName="2.0">
 
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="34" />
 
@@ -10,12 +10,23 @@
         android:label="@string/app_name"
         android:hasCode="true">
 
+        <activity
+            android:name=".ConfigActivity"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:theme="@android:style/Theme.DeviceDefault.DayNight">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
         <meta-data
             android:name="xposedmodule"
             android:value="true" />
         <meta-data
             android:name="xposeddescription"
-            android:value="拦截 reason=silent 的系统重启请求，其他重启不受影响。" />
+            android:value="按配置页的设定处理系统重启：静默重启可转为软重启 / 丢弃 / 放行；OTA、recovery 等关键词永远放行，另有熔断与定期真重启配额。" />
         <meta-data
             android:name="xposedminversion"
             android:value="93" />
