@@ -6,14 +6,20 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
+VERSION="2.0"
+OUT_NAME="NoSilentReboot-v${VERSION}.apk"
+SRC="module/java"
+
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"
 BT=$(ls -d "$SDK"/build-tools/* 2>/dev/null | sort -V | tail -1)
 JAR="$SDK/platforms/android-34/android.jar"
 
 [ -x "$BT/aapt2" ] || { echo "找不到 aapt2，检查 ANDROID_HOME"; exit 1; }
 [ -f "$JAR" ] || { echo "找不到 android.jar: $JAR"; exit 1; }
+[ -f "$SRC/com/doubao/nosilentreboot/Hook.java" ] || { echo "找不到 $SRC/com/doubao/nosilentreboot/Hook.java"; exit 1; }
 
 echo "build-tools: $BT"
+echo "version: $VERSION"
 rm -rf build dist
 mkdir -p build/gen build/classes build/dex build/stubcls dist
 
@@ -28,9 +34,9 @@ javac -nowarn -source 8 -target 8 -classpath "$JAR" -d build/stubcls \
   --manifest module/AndroidManifest.xml -R build/res.zip -A module/assets \
   --java build/gen --min-sdk-version 29 --target-sdk-version 34 --auto-add-overlay
 
-# 3. 模块代码
+# 3. 模块代码（Hook + 配置页）
 javac -nowarn -source 8 -target 8 -classpath "$JAR:build/stubapi.jar" -d build/classes \
-  $(find build/gen module/java -name '*.java')
+  $(find build/gen "$SRC" -name '*.java')
 
 # 4. dex + 打包 + 对齐
 "$BT/d8" --release --min-api 29 --lib "$JAR" --output build/dex \
@@ -42,7 +48,11 @@ javac -nowarn -source 8 -target 8 -classpath "$JAR:build/stubapi.jar" -d build/c
 keytool -genkeypair -keystore build/ks.jks -storepass nosilentrebooot -keypass nosilentrebooot \
   -alias key0 -keyalg RSA -keysize 2048 -validity 10950 -dname "CN=NoSilentReboot" >/dev/null 2>&1
 "$BT/apksigner" sign --ks build/ks.jks --ks-pass pass:nosilentrebooot --key-pass pass:nosilentrebooot \
-  --out dist/NoSilentReboot-1.0.apk build/aligned.apk
-"$BT/apksigner" verify --print-certs dist/NoSilentReboot-1.0.apk | head -3
+  --out "dist/$OUT_NAME" build/aligned.apk
+"$BT/apksigner" verify --print-certs "dist/$OUT_NAME" | head -3
 
-echo "OK: dist/NoSilentReboot-1.0.apk ($(stat -c%s dist/NoSilentReboot-1.0.apk) bytes)"
+# 6. 基本体检：dex 里必须真的有 Hook 类，防止提交空包
+unzip -p "dist/$OUT_NAME" classes.dex | grep -aq "nosilentreboot/Hook" \
+  || { echo "dex 里没有 Hook 类，构建异常"; exit 1; }
+
+echo "OK: dist/$OUT_NAME ($(stat -c%s "dist/$OUT_NAME") bytes)"

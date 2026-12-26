@@ -42,10 +42,15 @@ jobs:
       - name: Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.0
-          name: NoSilentReboot v1.0
+          tag_name: v2.0.0
+          name: NoSilentReboot v2.0
           body: |
-            只拦截 `reason` 含 `silent` 的系统重启请求；手动重启、OTA 重启、崩溃恢复均不受影响。
+            带配置页的版本：拦截后可以「转为软重启 / 直接丢弃 / 放行」，适用范围可选「仅静默重启」或「全部重启」。
 
-            安装：LSPosed → 模块 → 启用 → 作用域勾选「系统框架 (android)」 → 手动重启一次。
+            安装后从桌面或 LSPosed 里打开「静默重启拦截」即可配置，保存后立即生效。
+            作用域仍需勾选「系统框架 (android)」。
+
+            - OTA / recovery / bootloader 等关键词永远放行，不影响系统更新
+            - 熔断：窗口内软重启次数超限就放行一次真重启，避免框架起不来
+            - 真重启配额：距上次真重启超过 N 天时放行一次，清一下内核态
           files: dist/*.apk
