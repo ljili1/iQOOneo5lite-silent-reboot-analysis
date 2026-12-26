@@ -1,8 +1,8 @@
 # Android 静默重启排查笔记（vivo / OriginOS）
 
-一次真实设备的“半夜自己重启”排查全过程：从 bugreport 里定位“谁、在什么时候、以什么理由”发起的重启，顺带把一个用户态框架崩溃事件理清，最后给出四种关闭/规避方案，并附一个只拦截 `reason=silent` 的 LSPosed 模块源码。
+一次真实设备的“半夜自己重启”排查全过程：从 bugreport 里定位“谁、在什么时候、以什么理由”发起的重启，顺带把一个用户态框架崩溃事件理清，最后给出四种关闭/规避方案，并附一个带配置页的 LSPosed 模块（可拦截、可转软重启）。
 
-> 内容已去隐私：设备型号、序列号、账号、已安装应用清单、位置信息等均未包含，原始 bugreport 不随仓库发布。
+> 内容已去隐私：序列号、账号、已安装应用清单、位置信息等均未包含，原始 bugreport 不随仓库发布。
 
 ## 结论速览
 
@@ -50,25 +50,38 @@ Cause: null pointer dereference
 
 从轻到重：界面开关 → 拦闹钟 → 停用具体组件 → 框架层拦截。完整命令、风险与验证方式见 [docs/disable-silent-reboot.md](docs/disable-silent-reboot.md)。
 
-最推荐的是第四种：只丢弃 `reason` 含 `silent` 的重启请求，夜间维护照跑，其他重启不受影响。
+## LSPosed 模块（带配置页）
 
-## LSPosed 模块
+`module/` 下是模块源码，作用域 `android`（system_server）。v2.0 把能做成开关的都搬进了配置页，改完即生效。
 
-`module/` 下是一个最小可用的模块源码，作用域 `android`（system_server）：
+### 拦截后做什么
 
-```java
-if (reason != null && reason.toLowerCase().contains("silent")) {
-    param.setResult(null);   // 吞掉这次重启
-}
-```
+| 模式 | 行为 |
+|---|---|
+| 转为软重启（默认） | 吞掉整机重启，改为 `system_server` 自行退场再被拉起，内核不重启、uptime 不清零 |
+| 直接丢弃 | 吞掉请求，什么都不做 |
+| 放行 | 只写日志，便于观察正常行为 |
+
+### 适用哪些重启
+
+- **仅静默重启**（默认）：只处理 `reason` 含 `silent` 的请求，厂商夜间维护之外的一切照旧
+- **全部重启请求**：设置里的重启、应用调用 `PowerManager.reboot()` 也会被处理；但 root `reboot`、`adb reboot`、`setprop sys.powerctl`、内核 panic 仍然拦不到（它们不走 PowerManagerService）
+
+### 安全阀
+
+- **白名单**：`reason` 命中 `ota,slot,recovery,bootloader,fastboot,update` 任一关键词就原样重启，保证 OTA 能真正切 slot
+- **熔断**：窗口内软重启次数到达上限就放行一次真重启，避免框架起不来变成死循环
+- **真重启配额**：距上次真重启（内核启动）超过 N 天时放行一次，清一下内核态（zram、驱动、内核内存）
+
+### 为什么软重启能不用 root
+
+`system_server` 是 zygote 的子进程，它退出后会被自动拉起——这正是“框架重启”的本质。所以拦截到重启请求后，只需要延迟 1.2 秒再 `Process.killProcess(myPid())`，就得到一次 20~40 秒的软重启，不需要 `su`、不需要写系统分区。
 
 ### 下载 APK
 
-到 [Releases](../../releases) 页面下载最新构建的 `NoSilentReboot-*.apk`（由 GitHub Actions 用仓库内源码自动编译并签名）。
+到 [Releases](../../releases) 页面下载 `NoSilentReboot-v2.0.apk`（由 GitHub Actions 用仓库内源码自动编译并签名）。
 
 ### 构建
-
-本地或 CI 都可以用同一套脚本，不依赖 Gradle：
 
 ```bash
 bash scripts/build.sh        # 需要 ANDROID_HOME（build-tools + platforms/android-34）
